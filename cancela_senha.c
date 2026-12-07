@@ -7,7 +7,7 @@
 // ===== LCD I2C =====
 
 
-LiquidCrystal_I2C lcd(0x20, 16, 2);
+LiquidCrystal_I2C lcd(0x27, 16, 2);
 
 
 // ===== PINOS =====
@@ -29,6 +29,12 @@ LiquidCrystal_I2C lcd(0x20, 16, 2);
 
 // Buzzer
 #define BUZZER_PIN A1
+
+
+// ===== CONFIGURACAO DOS SENSORES =====
+
+
+const int SENSOR_ATIVO = LOW;
 
 
 // ===== TECLADO 4X4 =====
@@ -65,8 +71,11 @@ Keypad teclado = Keypad(
 Servo cancela;
 
 
-const int PORTAO_FECHADO = 0;
-const int PORTAO_ABERTO = 90;
+const int PORTAO_FECHADO = 10;
+const int PORTAO_ABERTO = 80;
+
+
+bool servoConectado = false;
 
 
 // ===== SENHA =====
@@ -74,6 +83,21 @@ const int PORTAO_ABERTO = 90;
 
 String senhaCorreta = "1234";
 String senhaDigitada = "";
+
+
+// ===== SEGURANCA =====
+
+
+int tentativasInvalidas = 0;
+
+
+bool tecladoBloqueado = false;
+
+
+unsigned long inicioBloqueio = 0;
+
+
+const unsigned long TEMPO_BLOQUEIO = 30000;
 
 
 // ===== CONTROLE =====
@@ -91,28 +115,104 @@ const unsigned long TEMPO_MAXIMO = 10000;
 const unsigned long TEMPO_FECHAMENTO = 1500;
 
 
+// ===== CONTROLE DO SERVO =====
+
+
+// Conecta o servo, movimenta e desliga o sinal
+void moverCancela(int angulo) {
+
+
+  if (!servoConectado) {
+
+
+    cancela.attach(SERVO_PIN);
+
+
+    servoConectado = true;
+
+
+    delay(50);
+  }
+
+
+  cancela.write(angulo);
+
+
+  // Tempo para completar o movimento
+  delay(800);
+
+
+  // Desliga os pulsos de controle
+  cancela.detach();
+
+
+  servoConectado = false;
+
+
+  Serial.println("Sinal do servo desligado!");
+}
+
+
 // ===== SONS DO BUZZER =====
 
 
+void somTecla() {
+  tone(BUZZER_PIN, 1000, 60);
+}
+
+
 void somConfirmacao() {
+
+
   tone(BUZZER_PIN, 1500, 150);
   delay(180);
+
+
   tone(BUZZER_PIN, 2000, 150);
   delay(180);
+
+
   noTone(BUZZER_PIN);
 }
 
 
 void somErro() {
+
+
   tone(BUZZER_PIN, 300, 500);
   delay(500);
+
+
   noTone(BUZZER_PIN);
 }
 
 
 void somPassagem() {
+
+
   tone(BUZZER_PIN, 1200, 200);
   delay(220);
+
+
+  noTone(BUZZER_PIN);
+}
+
+
+void somBloqueio() {
+
+
+  for (int i = 0; i < 3; i++) {
+
+
+    tone(BUZZER_PIN, 700, 200);
+    delay(250);
+
+
+    tone(BUZZER_PIN, 1200, 200);
+    delay(250);
+  }
+
+
   noTone(BUZZER_PIN);
 }
 
@@ -131,7 +231,7 @@ void telaInicial() {
 
 
   lcd.setCursor(0, 1);
-  lcd.print("Digite a senha:");
+  lcd.print("senha:");
 }
 
 
@@ -163,7 +263,8 @@ void abrirPortao() {
   if (!portaoAberto) {
 
 
-    cancela.write(PORTAO_ABERTO);
+    // Movimentar servo e desligar sinal
+    moverCancela(PORTAO_ABERTO);
 
 
     digitalWrite(LED_VERDE, HIGH);
@@ -202,7 +303,23 @@ void abrirPortao() {
 void fecharPortao() {
 
 
-  cancela.write(PORTAO_FECHADO);
+  // Verificar se existe veiculo nos sensores
+  bool entrada = digitalRead(IR_ENTRADA) == SENSOR_ATIVO;
+  bool saida = digitalRead(IR_SAIDA) == SENSOR_ATIVO;
+
+
+  if (entrada || saida) {
+
+
+    Serial.println("Fechamento impedido!");
+
+
+    return;
+  }
+
+
+  // Movimentar servo e desligar sinal
+  moverCancela(PORTAO_FECHADO);
 
 
   digitalWrite(LED_VERDE, LOW);
@@ -259,10 +376,16 @@ void lerTeclado(char tecla) {
       Serial.println("Senha correta!");
 
 
+      tentativasInvalidas = 0;
+
+
       abrirPortao();
 
 
     } else {
+
+
+      tentativasInvalidas++;
 
 
       lcd.clear();
@@ -273,7 +396,11 @@ void lerTeclado(char tecla) {
 
 
       lcd.setCursor(0, 1);
-      lcd.print("Tente novamente");
+      lcd.print("Erros: ");
+
+
+      lcd.print(tentativasInvalidas);
+      lcd.print("/3");
 
 
       Serial.println("Senha incorreta!");
@@ -285,7 +412,44 @@ void lerTeclado(char tecla) {
       delay(1500);
 
 
-      telaInicial();
+      senhaDigitada = "";
+
+
+      // Bloquear apos 3 erros
+      if (tentativasInvalidas >= 3) {
+
+
+        tecladoBloqueado = true;
+
+
+        inicioBloqueio = millis();
+
+
+        lcd.clear();
+
+
+        lcd.setCursor(0, 0);
+        lcd.print("TECLADO BLOQUEADO");
+
+
+        lcd.setCursor(0, 1);
+        lcd.print("Aguarde 30 seg");
+
+
+        digitalWrite(LED_VERMELHO, HIGH);
+
+
+        Serial.println("Teclado bloqueado por 30 segundos!");
+
+
+        somBloqueio();
+
+
+      } else {
+
+
+        telaInicial();
+      }
     }
 
 
@@ -340,22 +504,27 @@ void setup() {
   pinMode(BUZZER_PIN, OUTPUT);
 
 
-  // Servo
-  cancela.attach(SERVO_PIN);
+  // Estado inicial dos LEDs
+  digitalWrite(LED_VERDE, LOW);
+  digitalWrite(LED_VERMELHO, HIGH);
 
 
-  // Iniciar sistema
-  fecharPortao();
+  // Inicializar estado do portao
+  portaoAberto = false;
+  veiculoDetectado = false;
 
 
-  delay(1000);
+  // Fechar cancela e desligar sinal do servo
+  moverCancela(PORTAO_FECHADO);
 
 
   telaInicial();
 
 
   Serial.println("Sistema iniciado!");
-  Serial.println("Digite a senha: 1234");
+  Serial.println("Servo conectado ao A0");
+  Serial.println("Sensor de entrada: D10");
+  Serial.println("Sensor de saida: D11");
 }
 
 
@@ -365,15 +534,50 @@ void setup() {
 void loop() {
 
 
-  // Ler teclado
+  // ===== CONTROLE DO BLOQUEIO =====
+
+
+  if (tecladoBloqueado &&
+      millis() - inicioBloqueio >= TEMPO_BLOQUEIO) {
+
+
+    tecladoBloqueado = false;
+
+
+    tentativasInvalidas = 0;
+
+
+    senhaDigitada = "";
+
+
+    digitalWrite(
+      LED_VERMELHO,
+      portaoAberto ? LOW : HIGH
+    );
+
+
+    Serial.println("Teclado desbloqueado!");
+
+
+    if (!portaoAberto) {
+      telaInicial();
+    }
+  }
+
+
+  // ===== LER TECLADO =====
+
+
   char tecla = teclado.getKey();
 
 
-  if (tecla) {
+  if (tecla && !tecladoBloqueado && !portaoAberto) {
 
 
-    // Ignorar a quarta coluna
-    if (tecla != 'X' && !portaoAberto) {
+    somTecla();
+
+
+    if (tecla != 'X') {
 
 
       lerTeclado(tecla);
@@ -381,12 +585,51 @@ void loop() {
   }
 
 
-  // Ler sensores
-  bool entrada = digitalRead(IR_ENTRADA) == LOW;
-  bool saida = digitalRead(IR_SAIDA) == LOW;
+  // ===== LER SENSORES =====
 
 
-  // Abrir automaticamente na deteccao da saida
+  bool entrada = digitalRead(IR_ENTRADA) == SENSOR_ATIVO;
+  bool saida = digitalRead(IR_SAIDA) == SENSOR_ATIVO;
+
+
+  // ===== DIAGNOSTICO DOS SENSORES =====
+
+
+  static bool entradaAnterior = false;
+  static bool saidaAnterior = false;
+
+
+  if (entrada != entradaAnterior) {
+
+
+    Serial.println(
+      entrada ?
+      "IR ENTRADA: VEICULO DETECTADO" :
+      "IR ENTRADA: LIVRE"
+    );
+
+
+    entradaAnterior = entrada;
+  }
+
+
+  if (saida != saidaAnterior) {
+
+
+    Serial.println(
+      saida ?
+      "IR SAIDA: VEICULO DETECTADO" :
+      "IR SAIDA: LIVRE"
+    );
+
+
+    saidaAnterior = saida;
+  }
+
+
+  // ===== ABERTURA AUTOMATICA NA SAIDA =====
+
+
   if (saida && !portaoAberto) {
 
 
@@ -404,7 +647,9 @@ void loop() {
   }
 
 
-  // Controle do portao aberto
+  // ===== CONTROLE DO PORTAO ABERTO =====
+
+
   if (portaoAberto) {
 
 
@@ -459,11 +704,14 @@ void loop() {
   }
 
 
-  // Voltar para a tela inicial quando fechado
+  // ===== ATUALIZAR TELA =====
+
+
   static bool telaAtualizada = false;
 
 
-  if (!portaoAberto && !telaAtualizada) {
+  if (!portaoAberto && !telaAtualizada &&
+      !tecladoBloqueado) {
 
 
     telaInicial();
